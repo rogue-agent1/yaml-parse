@@ -1,80 +1,118 @@
 #!/usr/bin/env python3
-"""yaml_parse - Minimal YAML parser for simple configs (no anchors/aliases)."""
+"""yaml_parse - Simple YAML parser for configuration files."""
 import sys, re
 
-def parse(text):
-    lines = text.splitlines()
+def parse_yaml(text):
+    lines = text.split("\n")
     return _parse_block(lines, 0, 0)[0]
 
-def _parse_block(lines, start, indent):
-    result = {}
-    is_list = False
-    lst = []
-    i = start
-    while i < len(lines):
-        line = lines[i]
+def _parse_block(lines, idx, indent):
+    result = None
+    while idx < len(lines):
+        line = lines[idx]
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
-            i += 1; continue
-        cur_indent = len(line) - len(stripped)
-        if cur_indent < indent: break
-        if cur_indent > indent:
-            i += 1; continue
+            idx += 1
+            continue
+        current_indent = len(line) - len(stripped)
+        if current_indent < indent:
+            break
+        if current_indent > indent:
+            break
         if stripped.startswith("- "):
-            is_list = True
-            lst.append(_parse_scalar(stripped[2:].strip()))
-            i += 1
+            if result is None:
+                result = []
+            val_str = stripped[2:].strip()
+            if ":" in val_str and not val_str.startswith('"'):
+                sub, idx = _parse_block(lines, idx, current_indent + 2)
+                # reparse as dict item within list
+                key, val = val_str.split(":", 1)
+                entry = {key.strip(): _parse_scalar(val.strip()) if val.strip() else None}
+                if idx < len(lines):
+                    nline = lines[idx].lstrip() if idx < len(lines) else ""
+                    nindent = len(lines[idx]) - len(lines[idx].lstrip()) if idx < len(lines) else 0
+                    if nindent > current_indent + 2:
+                        sub_val, idx = _parse_block(lines, idx, nindent)
+                        entry[key.strip()] = sub_val
+                    elif not val.strip():
+                        sub_val, idx = _parse_block(lines, idx, current_indent + 2 + 2)
+                        if sub_val is not None:
+                            entry[key.strip()] = sub_val
+                result.append(entry)
+            else:
+                result.append(_parse_scalar(val_str))
+                idx += 1
         elif ":" in stripped:
+            if result is None:
+                result = {}
             key, val = stripped.split(":", 1)
             key = key.strip()
             val = val.strip()
             if val:
                 result[key] = _parse_scalar(val)
+                idx += 1
             else:
-                # Nested block
-                child, ni = _parse_block(lines, i + 1, cur_indent + 2)
-                result[key] = child
-                i = ni
-                continue
-            i += 1
+                idx += 1
+                if idx < len(lines):
+                    next_line = lines[idx]
+                    next_stripped = next_line.lstrip()
+                    next_indent = len(next_line) - len(next_stripped)
+                    if next_indent > current_indent:
+                        sub, idx = _parse_block(lines, idx, next_indent)
+                        result[key] = sub
+                    else:
+                        result[key] = None
+                else:
+                    result[key] = None
         else:
-            i += 1
-    if is_list: return lst, i
-    return result, i
+            idx += 1
+    return result, idx
 
 def _parse_scalar(val):
-    if val.startswith('"') and val.endswith('"'): return val[1:-1]
-    if val.startswith("'") and val.endswith("'"): return val[1:-1]
-    if val == "true" or val == "True": return True
-    if val == "false" or val == "False": return False
-    if val == "null" or val == "~": return None
-    if val.startswith("["):
+    if not val:
+        return None
+    if val.startswith('"') and val.endswith('"'):
+        return val[1:-1]
+    if val.startswith("'") and val.endswith("'"):
+        return val[1:-1]
+    if val.lower() == "true": return True
+    if val.lower() == "false": return False
+    if val.lower() == "null" or val == "~": return None
+    if val.startswith("[") and val.endswith("]"):
         inner = val[1:-1]
         if not inner.strip(): return []
-        return [_parse_scalar(v.strip()) for v in inner.split(",")]
+        return [_parse_scalar(x.strip()) for x in inner.split(",")]
     try: return int(val)
     except ValueError:
         try: return float(val)
         except ValueError: return val
 
 def test():
-    text = """
+    yaml = """
 name: myapp
-version: 2
+version: 1
 debug: true
 database:
   host: localhost
   port: 5432
-tags: [web, api]
+tags:
+  - web
+  - api
+  - prod
 """
-    cfg = parse(text)
-    assert cfg["name"] == "myapp"
-    assert cfg["version"] == 2
-    assert cfg["debug"] is True
-    assert cfg["database"]["host"] == "localhost"
-    assert cfg["database"]["port"] == 5432
-    assert cfg["tags"] == ["web", "api"]
-    print("yaml_parse: all tests passed")
+    d = parse_yaml(yaml)
+    assert d["name"] == "myapp"
+    assert d["version"] == 1
+    assert d["debug"] == True
+    assert d["database"]["host"] == "localhost"
+    assert d["database"]["port"] == 5432
+    assert d["tags"] == ["web", "api", "prod"]
+    simple = "key: value"
+    assert parse_yaml(simple) == {"key": "value"}
+    inline = 'items: [1, 2, 3]'
+    d2 = parse_yaml(inline)
+    assert d2["items"] == [1, 2, 3]
+    print("All tests passed!")
 
 if __name__ == "__main__":
-    test() if "--test" in sys.argv else print("Usage: yaml_parse.py --test")
+    test() if "--test" in sys.argv else print("yaml_parse: YAML parser. Use --test")
